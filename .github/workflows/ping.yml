@@ -1,7 +1,0 @@
-name: runner check
-on: workflow_dispatch
-jobs:
-  mac:
-    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-15-intel, macos-13, macos-latest, macos-26] } }
-    runs-on: ${{ matrix.os }}
-    steps: [ { run: "sw_vers; ls /Applications | grep Xcode" } ]

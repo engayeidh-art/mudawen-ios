@@ -53,10 +53,10 @@ jobs:
       - name: Package IPA
         working-directory: ios
         run: |
-          mkdir -p Payload ../../dist
+          mkdir -p Payload ../dist
           cp -R build/Build/Products/Release-iphoneos/Mudawen.app Payload/
-          zip -qry ../../dist/Mudawen.ipa Payload
-          ls -lh ../../dist
+          zip -qry ../dist/Mudawen.ipa Payload
+          ls -lh ../dist
       - uses: actions/upload-artifact@v4
         with: { name: new-ios, path: dist/, retention-days: 14 }
 
