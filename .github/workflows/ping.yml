@@ -1,9 +1,7 @@
 name: runner check
 on: workflow_dispatch
 jobs:
-  linux:
-    runs-on: ubuntu-latest
-    steps: [ { run: echo ok } ]
-  mac14:
-    runs-on: macos-14
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-15-intel, macos-13, macos-latest, macos-26] } }
+    runs-on: ${{ matrix.os }}
     steps: [ { run: "sw_vers; ls /Applications | grep Xcode" } ]
