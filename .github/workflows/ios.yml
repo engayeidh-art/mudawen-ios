@@ -1,0 +1,131 @@
+name: Mudawen iPhone app
+
+# iPhone shell (WKWebView) for the «مدوّن» site. Builds an unsigned Mudawen.ipa
+# (install from Windows with Sideloadly) and publishes it to the ios-latest release.
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Site address the app opens (empty = site-url.txt)"
+        required: false
+        default: ""
+      version:
+        description: "App version shown to users"
+        required: false
+        default: "1.0.0"
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TEST_URL: https://mudawen.app/
+  APP_VERSION: ${{ inputs.version || '1.0.0' }}
+
+jobs:
+  ios-ipa:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Site address
+        run: |
+          U="${{ inputs.url }}"; [ -n "$U" ] || U=$(tr -d ' \r\n' < site-url.txt)
+          echo "SITE_URL=$U" >> "$GITHUB_ENV"
+      - name: Generate Xcode project
+        working-directory: ios
+        run: brew install xcodegen && xcodegen generate
+      - name: Build (Release, unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          echo "App opens: $SITE_URL"
+          xcodebuild -project Mudawen.xcodeproj -scheme Mudawen -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            MARKETING_VERSION=$APP_VERSION CURRENT_PROJECT_VERSION=${{ github.run_number }} MUDAWEN_URL="$SITE_URL" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
+          /usr/libexec/PlistBuddy -c "Print :MudawenURL" build/Build/Products/Release-iphoneos/Mudawen.app/Info.plist
+      - name: Package IPA
+        working-directory: ios
+        run: |
+          mkdir -p Payload ../../dist
+          cp -R build/Build/Products/Release-iphoneos/Mudawen.app Payload/
+          zip -qry ../../dist/Mudawen.ipa Payload
+          ls -lh ../../dist
+      - uses: actions/upload-artifact@v4
+        with: { name: new-ios, path: dist/, retention-days: 14 }
+
+  ios-simulator:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        working-directory: ios
+        run: brew install xcodegen && xcodegen generate
+      - name: Build for simulator (opens the test address)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project Mudawen.xcodeproj -scheme Mudawen -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            MUDAWEN_URL="$TEST_URL" CODE_SIGNING_ALLOWED=NO build | tail -30
+      - name: Run on iPhone simulator + screenshots
+        working-directory: ios
+        run: |
+          set -x
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          c=[x for r,l in d.items() if 'iOS' in r for x in l if x['name'].startswith('iPhone') and 'Pro' in x['name'] and 'Max' not in x['name']]
+          print(sorted(c,key=lambda x:x['name'])[-1]['udid'])")
+          xcrun simctl boot "$UDID"
+          xcrun simctl spawn "$UDID" defaults write -g AppleLanguages -array ar
+          xcrun simctl spawn "$UDID" defaults write -g AppleLocale -string ar_SA
+          xcrun simctl shutdown "$UDID"; xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/Mudawen.app
+          xcrun simctl privacy "$UDID" grant camera app.mudawen || true
+          mkdir -p screens
+          xcrun simctl launch "$UDID" app.mudawen
+          sleep 1;  xcrun simctl io "$UDID" screenshot screens/1-splash.png
+          sleep 15; xcrun simctl io "$UDID" screenshot screens/2-site.png
+          xcrun simctl terminate "$UDID" app.mudawen
+          # press the site's Google button (debug-only hook) and capture the sign-in sheet
+          xcrun simctl launch "$UDID" app.mudawen -autoSignInTest YES
+          sleep 22; xcrun simctl io "$UDID" screenshot screens/3-google-signin.png
+          sleep 6;  xcrun simctl io "$UDID" screenshot screens/4-google-signin-later.png
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'process == "Mudawen"' --style compact | grep -E "MUDAWEN-TEST|error|Error" | tail -30 || true
+          ls -l screens
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: new-ios-screens, path: ios/screens/, retention-days: 14 }
+
+  publish:
+    # Fixed links: …/releases/download/ios-latest/Mudawen.apk and …/Mudawen.ipa
+    needs: [ios-ipa, ios-simulator]
+    if: always() && needs.ios-ipa.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: art }
+      - name: Update the ios-latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -R art | head -40
+          mkdir -p up
+          cp art/new-ios/Mudawen.ipa up/
+          [ -d art/new-ios-screens ] && (cd art/new-ios-screens && zip -qr ../../up/screens-ios.zip .)
+          NOTES="تطبيقات «مدوّن» الجديد — الإصدار $APP_VERSION (بناء ${{ github.run_number }}) — $(date -u +%Y-%m-%d)
+          آيفون: Mudawen.ipa غير موقّع، ثبّته من ويندوز بـ Sideloadly وحساب Apple ID (التوقيع المجاني صالح 7 أيام)."
+          gh release view ios-latest >/dev/null 2>&1 || \
+            gh release create ios-latest --prerelease --target "$GITHUB_SHA" --title "مدوّن الجديد — آيفون (تجريبي)" --notes "$NOTES"
+          gh release edit ios-latest --prerelease --title "مدوّن الجديد — آيفون $APP_VERSION-${{ github.run_number }}" --notes "$NOTES"
+          gh release upload ios-latest up/* --clobber

@@ -1,0 +1,30 @@
+# XcodeGen spec for «مدوّن» (new Mudawen). CI (.github/workflows/new-app.yml) runs `xcodegen generate`
+# on a GitHub macOS runner, so nobody needs a Mac.
+name: Mudawen
+options:
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: ar
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"        # CI overrides
+    CURRENT_PROJECT_VERSION: "1"      # CI overrides with the run number
+    # The site the app opens. CI overrides with the workflow input (MUDAWEN_URL).
+    MUDAWEN_URL: "https://mudawen.app/"
+targets:
+  Mudawen:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/Mudawen
+      - path: Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_NAME: Mudawen
+        PRODUCT_BUNDLE_IDENTIFIER: app.mudawen
+        INFOPLIST_FILE: Info.plist
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
