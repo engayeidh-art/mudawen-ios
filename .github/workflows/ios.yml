@@ -41,6 +41,10 @@ jobs:
       - name: Generate Xcode project
         working-directory: ios
         run: brew install xcodegen && xcodegen generate
+      - name: Xcode project in the log (for the upload package)
+        working-directory: ios
+        run: |
+          echo BEGIN-PROJECT; tar cz Mudawen.xcodeproj | base64 | fold -w 1000; echo END-PROJECT
       - name: Build (Release, unsigned)
         working-directory: ios
         run: |
@@ -81,13 +85,14 @@ jobs:
           for h in localhost "$HOST"; do /usr/libexec/PlistBuddy -c "Add :WKAppBoundDomains: string $h" Info.plist; done
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" Info.plist
           brew install xcodegen && xcodegen generate
+      # Signed for the simulator: iOS refuses background uploads to an app without an identity
       - name: Build for simulator
         working-directory: ios
         run: |
           set -o pipefail
           xcodebuild -project Mudawen.xcodeproj -scheme Mudawen -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO build | grep -E "error|warning|BUILD" | sort -u | tail -40
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" AD_HOC_CODE_SIGNING_ALLOWED=YES build | grep -E "error|warning|BUILD" | sort -u | tail -40
       - name: Run on iPhone simulator
         working-directory: ios
         run: ../ci/simulator.sh build/Build/Products/Debug-iphonesimulator/Mudawen.app "$TEST_URL"

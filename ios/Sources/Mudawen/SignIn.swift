@@ -98,7 +98,9 @@ extension SignIn: ASAuthorizationControllerDelegate, ASAuthorizationControllerPr
             c?.resume(throwing: Failure.failed)
             return
         }
-        c?.resume(returning: ["idToken": token])
+        var out: [String: Any] = ["idToken": token]
+        if let code = id.authorizationCode.flatMap({ String(data: $0, encoding: .utf8) }) { out["authorizationCode"] = code }
+        c?.resume(returning: out)
     }
 
     func authorizationController(controller: ASAuthorizationController, didCompleteWithError e: Error) {
