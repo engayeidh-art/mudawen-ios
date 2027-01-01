@@ -1,15 +1,20 @@
-# XcodeGen spec for «مدوّن» (new Mudawen). CI (.github/workflows/new-app.yml) runs `xcodegen generate`
-# on a GitHub macOS runner, so nobody needs a Mac.
+# XcodeGen spec for «مدوّن». CI runs `xcodegen generate` on a GitHub macOS runner.
+#   Debug    simulator tests
+#   Release  unsigned .ipa for trying on a phone (no Sign in with Apple: free signing can't carry it)
+#   Store    what goes to the App Store; Product ▸ Archive uses it
 name: Mudawen
 options:
   deploymentTarget:
     iOS: "16.0"
   developmentLanguage: ar
+configs:
+  Debug: debug
+  Release: release
+  Store: release
 settings:
   base:
-    MARKETING_VERSION: "1.0.0"        # CI overrides
+    MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: "1"      # CI overrides with the run number
-    # The site the app opens. CI overrides with the workflow input (MUDAWEN_URL).
     MUDAWEN_URL: "https://mudawen.app/"
 targets:
   Mudawen:
@@ -18,6 +23,8 @@ targets:
     sources:
       - path: Sources/Mudawen
       - path: Resources/Assets.xcassets
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: Mudawen
@@ -28,3 +35,16 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
+      configs:
+        Store:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: APPLE_SIGN_IN
+          CODE_SIGN_ENTITLEMENTS: Mudawen.entitlements
+schemes:
+  Mudawen:
+    build:
+      targets:
+        Mudawen: all
+    run:
+      config: Debug
+    archive:
+      config: Store

@@ -2,10 +2,13 @@ import UIKit
 import WebKit
 
 /// Root screen: the site in a WKWebView, a branded splash until the first page is up, an Arabic
-/// "no connection" screen with retry, and a sheet for Google sign-in pop-ups.
+/// "no connection" screen with retry, and the camera picture behind the page while it is on.
 final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate,
-                             WKScriptMessageHandler, UIAdaptivePresentationControllerDelegate {
-    private var web: WKWebView!
+                             WKScriptMessageHandler, WKScriptMessageHandlerWithReply, UIAdaptivePresentationControllerDelegate {
+    private(set) var web: WKWebView!
+    let camera = CameraEngine()
+    let signIn = SignIn()
+    private let refresh = UIRefreshControl()
     private let splash = UIView()
     private let failView = UIView()
     private var splashTimer: Timer?
@@ -13,7 +16,7 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
     private var pendingDownloads: [ObjectIdentifier: URL] = [:]
     private weak var popup: WKWebView?
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { splash.isHidden ? .darkContent : .lightContent }
+    override var preferredStatusBarStyle: UIStatusBarStyle { splash.isHidden && !camera.isOn ? .darkContent : .lightContent }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -23,20 +26,24 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
         cfg.allowsInlineMediaPlayback = true                 // live camera preview inside the page
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.websiteDataStore = .default()                    // keeps sign-in, IndexedDB/offline data
-        cfg.preferences.javaScriptCanOpenWindowsAutomatically = true   // Google sign-in pop-up
+        cfg.limitsNavigationsToAppBoundDomains = true        // needed for the site's offline copy (service worker)
+        cfg.applicationNameForUserAgent = "Version/17.0 Safari/604.1 MudawenApp/\(Config.appVersion)"
         cfg.userContentController.addUserScript(Bridge.userScript)
         cfg.userContentController.add(WeakHandler(self), name: Bridge.handlerName)
+        cfg.userContentController.addScriptMessageHandler(WeakReplyHandler(self), contentWorld: .page, name: Bridge.callsName)
 
         web = WKWebView(frame: .zero, configuration: cfg)
-        web.customUserAgent = Config.safariUserAgent
         web.navigationDelegate = self
         web.uiDelegate = self
         web.isOpaque = false
         web.backgroundColor = .paper
         web.scrollView.backgroundColor = .paper
         web.allowsLinkPreview = false
-        if #available(iOS 16.4, *) { web.isInspectable = true }   // Safari ▸ Develop on a Mac, for debugging
+        #if DEBUG
+        if #available(iOS 16.4, *) { web.isInspectable = true }   // Safari ▸ Develop on a Mac
+        #endif
         web.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(camera.view)                         // behind the page
         view.addSubview(web)
         // Top: below the status bar (the site's header is not drawn under it). Bottom: full height,
         // the site pads its bottom bars with env(safe-area-inset-bottom).
@@ -48,9 +55,12 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
         ])
 
         // Pull down to refresh (only when the page is scrolled to the top).
-        let refresh = UIRefreshControl()
         refresh.addTarget(self, action: #selector(pullRefresh(_:)), for: .valueChanged)
         web.scrollView.refreshControl = refresh
+
+        MediaStore.shared.onUploaded = { [weak self] in
+            self?.web.evaluateJavaScript("window.dispatchEvent(new Event('mudawen-native-uploaded'))")
+        }
 
         buildSplash()
         buildFailView()
@@ -72,6 +82,27 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     @objc private func retry() { if web.url == nil || !firstLoadDone { load() } else { failView.isHidden = true; web.reload() } }
+
+    // MARK: Camera behind the page
+
+    /// While the camera is on the page is see-through and the area around it black.
+    func cameraChanged() {
+        let on = camera.isOn
+        let color: UIColor = on ? .clear : .paper
+        web.backgroundColor = color
+        web.scrollView.backgroundColor = color
+        web.underPageBackgroundColor = on ? .clear : nil
+        view.backgroundColor = on ? .black : .paper
+        web.scrollView.refreshControl = on ? nil : refresh
+        web.scrollView.bounces = !on
+        setNeedsStatusBarAppearanceUpdate()
+    }
+
+    private func stopCamera() {
+        guard camera.isOn else { return }
+        camera.stop()
+        cameraChanged()
+    }
 
     // MARK: Splash + error screen
 
@@ -179,11 +210,11 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
         }
     }
 
-    // MARK: Navigation — the site and Google sign-in stay inside; WhatsApp, phone, mail, other sites open outside
+    // MARK: Navigation — the site stays inside; WhatsApp, phone, mail, other sites open outside
 
     private func staysInside(_ url: URL) -> Bool {
-        if ["about", "blob", "data", "javascript"].contains(url.scheme ?? "") { return true }
-        return Config.isAppHost(url.host) || Config.isAuthHost(url.host)
+        if ["about", "blob", "data"].contains(url.scheme ?? "") { return true }
+        return Config.isAppHost(url.host)
     }
 
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, preferences: WKWebpagePreferences,
@@ -207,33 +238,16 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
     func webView(_ w: WKWebView, navigationAction: WKNavigationAction, didBecome d: WKDownload) { d.delegate = self }
     func webView(_ w: WKWebView, navigationResponse: WKNavigationResponse, didBecome d: WKDownload) { d.delegate = self }
 
+    func webView(_ w: WKWebView, didCommit n: WKNavigation!) {
+        if w === web { stopCamera() }       // the page that was using it is gone
+    }
+
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
         guard w === web else { return }
         firstLoadDone = true
         failView.isHidden = true
         hideSplash()
-        #if DEBUG
-        runSignInSelfTest()
-        #endif
     }
-
-    #if DEBUG
-    /// CI only (simulator launched with `-autoSignInTest YES`): press the site's Google button so the
-    /// screenshot shows whether Google's sign-in page opens inside the app.
-    private var selfTestDone = false
-    private func runSignInSelfTest() {
-        guard UserDefaults.standard.bool(forKey: "autoSignInTest"), !selfTestDone else { return }
-        selfTestDone = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
-            let js = """
-            (function(){ var b = Array.from(document.querySelectorAll('button')).find(function(x){ return /Google/.test(x.textContent); });
-              if (b) { b.click(); return 'clicked'; }
-              return 'no-button: ' + Array.from(document.querySelectorAll('button')).map(function(x){ return x.textContent.trim(); }).slice(0, 8).join(' | '); })()
-            """
-            self?.web.evaluateJavaScript(js) { r, e in NSLog("MUDAWEN-TEST %@", String(describing: r ?? e ?? "nil")) }
-        }
-    }
-    #endif
 
     func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
         guard w === web, !Self.ignorable(e) else { return }
@@ -252,11 +266,12 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
-        // memory pressure (many full-size photos): reload; the site keeps its data in IndexedDB / Firestore
+        // memory pressure: reload; photos are files here and the site keeps the rest on the phone
+        if w === web { stopCamera() }
         w.reload()
     }
 
-    // MARK: Pop-ups (Google sign-in uses window.open) → a sheet inside the app
+    // MARK: Site pages opened in a new window → a sheet inside the app
 
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -265,13 +280,10 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
             UIApplication.shared.open(url)       // e.g. wa.me share link, maps
             return nil
         }
-        // Must use the configuration WebKit gives us: it links the pop-up to its opener (window.opener),
-        // which is how Firebase gets the sign-in result back.
+        // WebKit requires the configuration it gives us
         let pop = WKWebView(frame: view.bounds, configuration: c)
-        pop.customUserAgent = Config.safariUserAgent
         pop.navigationDelegate = self
         pop.uiDelegate = self
-        if #available(iOS 16.4, *) { pop.isInspectable = true }
         popup = pop
 
         let vc = PopupController(web: pop, onClose: { [weak self] in self?.closePopup(pop) })
@@ -283,7 +295,6 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     func webViewDidClose(_ w: WKWebView) {
-        // the sign-in page called window.close() after handing the result to the opener
         if w === popup { dismissPopupSheet() }
     }
 
@@ -292,8 +303,7 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 
     private func closePopup(_ pop: WKWebView) {
-        // window.close() from inside sets window.closed = true for the opener, so the site's
-        // "signing in…" state ends instead of waiting forever.
+        // from inside, so the opener sees window.closed
         pop.evaluateJavaScript("window.close()") { [weak self] _, _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.dismissPopupSheet() }
         }
@@ -371,7 +381,7 @@ final class ShellController: UIViewController, WKNavigationDelegate, WKUIDelegat
     }
 }
 
-/// The sign-in pop-up, shown as a sheet with a close button.
+/// A new window of the site, shown as a sheet with a close button.
 final class PopupController: UIViewController {
     private let web: WKWebView
     private let onClose: () -> Void
@@ -384,7 +394,7 @@ final class PopupController: UIViewController {
     override func loadView() { view = web }
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "تسجيل الدخول"
+        title = "مدوّن"
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "إغلاق", style: .plain, target: self, action: #selector(close))
         navigationController?.navigationBar.tintColor = .brand
     }
@@ -397,5 +407,15 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     init(_ t: WKScriptMessageHandler) { target = t }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         target?.userContentController(c, didReceive: m)
+    }
+}
+
+private final class WeakReplyHandler: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: WKScriptMessageHandlerWithReply?
+    init(_ t: WKScriptMessageHandlerWithReply) { target = t }
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard let target else { replyHandler(nil, "closed"); return }
+        target.userContentController(c, didReceive: m, replyHandler: replyHandler)
     }
 }

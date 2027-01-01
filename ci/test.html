@@ -1,0 +1,53 @@
+<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>html,body{margin:0;height:100%;background:transparent;font:16px system-ui;color:#fff}#f{margin:60px auto 20px;width:300px;height:400px;border:2px dashed #fff8;box-sizing:border-box}pre{padding:12px;white-space:pre-wrap;direction:ltr;font-size:12px}</style>
+<div id="f"></div><pre id="o"></pre>
+<script>
+// Drives the app's calls in the simulator. Results go to ci/server.py, or stay on screen when it is down.
+const native = (method, a = {}) => webkit.messageHandlers.native.postMessage({ method, ...a });
+const o = document.getElementById('o');
+const say = async (name, value) => {
+  o.textContent += name + ': ' + JSON.stringify(value) + '\n';
+  await fetch('/log', { method: 'POST', body: JSON.stringify({ name, value }) }).catch(() => {});
+};
+const tryIt = async (name, fn) => { try { await say(name, await fn()); } catch (e) { await say(name, 'ERR ' + (e.message || e)); } };
+const save = (id, dataUrl, token, reportId = 'r1') => native('media.save', {
+  meta: { id, workspaceId: 'w', reportId, fileName: id + '.jpg', storagePath: 'p/' + id, createdAt: Date.now() },
+  dataUrl, url: location.origin + '/m/w/' + reportId + '/' + id + '?name=x', token });
+const size = (src) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok([i.width, i.height]); i.onerror = no; i.src = src; });
+let uploaded = 0;
+addEventListener('mudawen-native-uploaded', () => uploaded++);
+(async () => {
+  await say('info', window.MUDAWEN_NATIVE);
+  await say('serviceWorker', 'serviceWorker' in navigator);
+  const before = await native('media.list');
+  await say('filesAtStart', before.map((m) => m.id));
+  const second = before.some((m) => m.id === 'keep1');
+  if (second) {
+    // Second start, the server is down: this page itself came from the offline copy
+    await tryIt('readAfterRestart', async () => (await native('media.read', { id: 'keep1' })).dataUrl.length > 1000);
+  } else {
+    if ('serviceWorker' in navigator) await tryIt('registered', async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready; return true; });
+    const r = document.getElementById('f').getBoundingClientRect();
+    await tryIt('camera', () => native('camera.start', { facing: 'environment', rect: { x: r.x, y: r.y, width: r.width, height: r.height } }));
+    const shot = (await native('camera.shoot', { maxDim: 2048, quality: 0.82 })).dataUrl;
+    await tryIt('photoSize', () => size(shot));
+    await tryIt('badHost', () => native('media.save', { meta: { id: 'x1' }, dataUrl: shot, url: 'https://example.com/m/a', token: 'good' }));
+    await tryIt('badId', () => save('../x', shot, null));
+    await tryIt('expired', async () => { await save('a1', shot, null); return native('media.upload', { id: 'a1', token: 'old' }); });
+    await tryIt('renewed', () => native('media.upload', { id: 'a1', token: 'good' }));
+    await tryIt('again', () => native('media.upload', { id: 'a1', token: 'good' }));
+    await tryIt('missing', () => native('media.upload', { id: 'nope', token: 'good' }));
+    await save('b1', shot, 'good', 'r2');
+    await new Promise((s) => setTimeout(s, 4000));
+    await say('uploadedEvents', uploaded);
+    await native('media.update', { id: 'b1', patch: { defectId: 'd9', slot: 'before' } });
+    await tryIt('updated', async () => (await native('media.list')).find((m) => m.id === 'b1').defectId);
+    await native('media.remove', { reportId: 'r2' });
+    await native('media.remove', { ids: ['a1'] });
+    await save('keep1', shot, null);
+    await tryIt('filesLeft', async () => (await native('media.list')).map((m) => m.id));
+    await tryIt('appleHere', () => native('auth.signIn', { provider: 'apple', page: location.origin + '/app-login' }));
+  }
+  await say('done', second ? 2 : 1);
+})().catch((e) => say('CRASH', String(e.message || e)));
+</script>

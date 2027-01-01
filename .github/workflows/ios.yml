@@ -1,7 +1,7 @@
 name: Mudawen iPhone app
 
-# iPhone shell (WKWebView) for the «مدوّن» site. Builds an unsigned Mudawen.ipa
-# (install from Windows with Sideloadly) and publishes it to the ios-latest release.
+# Builds the «مدوّن» iPhone app: an unsigned Mudawen.ipa to try on a phone, the App Store version
+# (compiled only; signing needs the developer account), and a run on a simulator. main also publishes ios-latest.
 on:
   workflow_dispatch:
     inputs:
@@ -12,9 +12,9 @@ on:
       version:
         description: "App version shown to users"
         required: false
-        default: "1.0.0"
+        default: "2.0.0"
   push:
-    branches: [main]
+    branches: [main, "claude/**"]
 
 permissions:
   contents: write
@@ -24,12 +24,13 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TEST_URL: https://mudawen.app/
-  APP_VERSION: ${{ inputs.version || '1.0.0' }}
+  APP_VERSION: ${{ inputs.version || '2.0.0' }}
+  # Site shown in the simulator; the preview has the site's side of this version
+  TEST_URL: ${{ github.ref == 'refs/heads/main' && 'https://mudawen.app/' || 'https://claude-project-thread-5imkeg-mudawen-app.eng-ayeidh.workers.dev/' }}
 
 jobs:
   ios-ipa:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +51,14 @@ jobs:
             MARKETING_VERSION=$APP_VERSION CURRENT_PROJECT_VERSION=${{ github.run_number }} MUDAWEN_URL="$SITE_URL" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
           /usr/libexec/PlistBuddy -c "Print :MudawenURL" build/Build/Products/Release-iphoneos/Mudawen.app/Info.plist
+      - name: Build (Store, compile only)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project Mudawen.xcodeproj -scheme Mudawen -configuration Store \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build-store \
+            CODE_SIGNING_ALLOWED=NO build | grep -E "error|warning|BUILD" | sort -u | tail -40
       - name: Package IPA
         working-directory: ios
         run: |
@@ -61,47 +70,35 @@ jobs:
         with: { name: new-ios, path: dist/, retention-days: 14 }
 
   ios-simulator:
-    runs-on: macos-15
-    timeout-minutes: 30
+    runs-on: macos-26
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Generate Xcode project
+      - name: Generate Xcode project (with the test addresses)
         working-directory: ios
-        run: brew install xcodegen && xcodegen generate
-      - name: Build for simulator (opens the test address)
+        run: |
+          HOST=$(echo "$TEST_URL" | sed -E 's#https?://([^/]+).*#\1#')
+          for h in localhost "$HOST"; do /usr/libexec/PlistBuddy -c "Add :WKAppBoundDomains: string $h" Info.plist; done
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" Info.plist
+          brew install xcodegen && xcodegen generate
+      - name: Build for simulator
         working-directory: ios
         run: |
           set -o pipefail
           xcodebuild -project Mudawen.xcodeproj -scheme Mudawen -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
-            MUDAWEN_URL="$TEST_URL" CODE_SIGNING_ALLOWED=NO build | tail -30
-      - name: Run on iPhone simulator + screenshots
+            CODE_SIGNING_ALLOWED=NO build | grep -E "error|warning|BUILD" | sort -u | tail -40
+      - name: Run on iPhone simulator
+        working-directory: ios
+        run: ../ci/simulator.sh build/Build/Products/Debug-iphonesimulator/Mudawen.app "$TEST_URL"
+      - name: Previews in the log
+        if: always()
         working-directory: ios
         run: |
-          set -x
-          UDID=$(xcrun simctl list devices available -j | python3 -c "
-          import json,sys
-          d=json.load(sys.stdin)['devices']
-          c=[x for r,l in d.items() if 'iOS' in r for x in l if x['name'].startswith('iPhone') and 'Pro' in x['name'] and 'Max' not in x['name']]
-          print(sorted(c,key=lambda x:x['name'])[-1]['udid'])")
-          xcrun simctl boot "$UDID"
-          xcrun simctl spawn "$UDID" defaults write -g AppleLanguages -array ar
-          xcrun simctl spawn "$UDID" defaults write -g AppleLocale -string ar_SA
-          xcrun simctl shutdown "$UDID"; xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
-          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/Mudawen.app
-          xcrun simctl privacy "$UDID" grant camera app.mudawen || true
-          mkdir -p screens
-          xcrun simctl launch "$UDID" app.mudawen
-          sleep 1;  xcrun simctl io "$UDID" screenshot screens/1-splash.png
-          sleep 15; xcrun simctl io "$UDID" screenshot screens/2-site.png
-          xcrun simctl terminate "$UDID" app.mudawen
-          # press the site's Google button (debug-only hook) and capture the sign-in sheet
-          xcrun simctl launch "$UDID" app.mudawen -autoSignInTest YES
-          sleep 22; xcrun simctl io "$UDID" screenshot screens/3-google-signin.png
-          sleep 6;  xcrun simctl io "$UDID" screenshot screens/4-google-signin-later.png
-          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'process == "Mudawen"' --style compact | grep -E "MUDAWEN-TEST|error|Error" | tail -30 || true
-          ls -l screens
+          for f in screens/*.png; do
+            sips -s format jpeg -s formatOptions 45 -Z 900 "$f" --out /tmp/p.jpg >/dev/null
+            echo "BEGIN-PREVIEW $(basename "$f")"; base64 -i /tmp/p.jpg | fold -w 1000; echo END-PREVIEW
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: new-ios-screens, path: ios/screens/, retention-days: 14 }
@@ -109,7 +106,7 @@ jobs:
   publish:
     # Fixed links: …/releases/download/ios-latest/Mudawen.apk and …/Mudawen.ipa
     needs: [ios-ipa, ios-simulator]
-    if: always() && needs.ios-ipa.result == 'success'
+    if: github.ref == 'refs/heads/main' && always() && needs.ios-ipa.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
