@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// «مدوّن» for iPhone — a native shell around the live site (the new Mudawen built in Google AI Studio).
-/// The site is the app: every change published on the site shows up here without a new build.
-/// What the shell adds: Google sign-in that works inside the app, camera, downloads/PDF to the share
-/// sheet, printing, haptics, screen kept awake while the camera is live, Arabic error screen.
+/// «مدوّن» for iPhone. Native: the camera, photos kept as files, uploads that go on with the phone locked,
+/// sign-in, downloads to the share sheet, printing, haptics. The other screens come from the site, so a
+/// change published there shows up here without a new build.
 @main
 struct MudawenApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -17,6 +17,18 @@ struct MudawenApp: App {
         .onChange(of: phase) { p in   // iOS 16-compatible form
             if p == .background { Bridge.setKeepAwake(false) }
         }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ app: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        _ = MediaStore.shared     // picks up uploads iOS continued while the app was closed
+        return true
+    }
+
+    func application(_ app: UIApplication, handleEventsForBackgroundURLSession id: String, completionHandler: @escaping () -> Void) {
+        guard id == MediaStore.sessionID else { completionHandler(); return }
+        MediaStore.shared.backgroundDone = completionHandler
     }
 }
 

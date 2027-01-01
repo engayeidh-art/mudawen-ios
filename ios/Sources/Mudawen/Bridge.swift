@@ -1,18 +1,19 @@
 import UIKit
 import WebKit
 
-/// Small JS ↔ Swift bridge. The site is NOT changed for iOS: this script only fills in what
-/// WKWebView lacks (navigator.vibrate, window.print) and tells the shell when the camera is live,
-/// so the screen does not dim mid-inspection. Handler name: `mudawen`.
+/// What the page gets from the app. `mudawen`: small one-way messages that fill in what WKWebView lacks
+/// (navigator.vibrate, window.print, screen awake). `native`: calls with an answer (camera, photo files,
+/// uploads, sign-in), used by src/lib/nativeApp.ts in the site. See NativeCalls.swift.
 enum Bridge {
     static let handlerName = "mudawen"
+    static let callsName = "native"
 
     static var userScript: WKUserScript {
         let js = """
         (function(){
           if (window.MUDAWEN_NATIVE) return;
           var post = function(m){ try { window.webkit.messageHandlers.\(handlerName).postMessage(m); } catch(e){} };
-          window.MUDAWEN_NATIVE = { platform: 'ios', version: '\(Config.appVersion)' };
+          window.MUDAWEN_NATIVE = { platform: 'ios', version: '\(Config.appVersion)', api: 2, apple: \(Config.appleSignIn) };
           var mark = function(){ if (document.documentElement) document.documentElement.classList.add('native-ios'); };
           mark(); document.addEventListener('DOMContentLoaded', mark);
 

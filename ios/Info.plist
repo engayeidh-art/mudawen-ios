@@ -33,13 +33,15 @@
 	<key>NSCameraUsageDescription</key>
 	<string>يستخدم «مدوّن» الكاميرا لتصوير الملاحظات أثناء الفحص.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>يستخدم «مدوّن» الميكروفون عند تسجيل فيديو أو ملاحظة صوتية أثناء الفحص.</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>يحفظ «مدوّن» موقع الفحص لإثبات أن الصور التُقطت في موقع العقار.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>لاستيراد صور من الألبوم إلى الفحص.</string>
+	<string>يستخدم «مدوّن» الميكروفون عند تسجيل ملاحظة صوتية أثناء الفحص.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>لحفظ صور الفحص والتقارير في الألبوم.</string>
+	<key>WKAppBoundDomains</key>
+	<array>
+		<string>mudawen.app</string>
+		<string>www.mudawen.app</string>
+		<string>demo.mudawen.app</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>
